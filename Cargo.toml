@@ -9,6 +9,7 @@ license = "MIT"
 anyhow = "1"
 bytesize = "2"
 clap = { version = "4", features = ["derive"] }
+trash = "5"
 walkdir = "2"
 
 [dev-dependencies]

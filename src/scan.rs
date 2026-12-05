@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use walkdir::WalkDir;
 
@@ -21,6 +22,34 @@ pub struct ScanResult {
     pub bytes: u64,
     pub errors: Vec<(PathBuf, String)>,
     pub status: ScanStatus,
+}
+
+/// Một file đủ điều kiện được đưa vào kế hoạch dọn dẹp (thu thập chỉ đọc).
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    pub path: PathBuf,
+    pub size: u64,
+    pub modified: SystemTime,
+}
+
+/// Kiểm tra file đã đủ cũ so với ngưỡng `older_than` hay chưa.
+/// Nếu mtime nằm ở tương lai hoặc trước 1970 (`duration_since` trả `Err`) thì coi là file MỚI
+/// và giữ lại để tránh panic hoặc xóa nhầm (CE8).
+pub(crate) fn is_old_enough(modified: SystemTime, now: SystemTime, older_than: Duration) -> bool {
+    if modified.duration_since(UNIX_EPOCH).is_err() {
+        return false;
+    }
+    match now.duration_since(modified) {
+        Ok(age) => age >= older_than,
+        Err(_) => false,
+    }
+}
+
+/// Trích thông điệp lỗi ngắn gọn từ `walkdir::Error`, tránh lặp đường dẫn hai lần.
+fn format_walkdir_error(err: &walkdir::Error) -> String {
+    err.io_error()
+        .map(|io_err| io_err.to_string())
+        .unwrap_or_else(|| err.to_string())
 }
 
 /// Kiểm tra metadata có phải symlink hoặc Windows reparse point (bao gồm junction) hay không.
@@ -105,7 +134,7 @@ pub fn scan_target(target: &Target) -> ScanResult {
                     .path()
                     .map(Path::to_path_buf)
                     .unwrap_or_else(|| target.root.clone());
-                errors.push((path, err.to_string()));
+                errors.push((path, format_walkdir_error(&err)));
                 continue;
             }
         };
@@ -153,6 +182,76 @@ pub fn scan_target(target: &Target) -> ScanResult {
     }
 }
 
+/// Thu thập danh sách file ứng viên đủ tuổi (chỉ đọc), dùng lại logic bỏ qua symlink/junction của `scan_target`.
+pub fn collect_candidates(target: &Target, older_than: Duration) -> Vec<Candidate> {
+    if !matches!(
+        fs::symlink_metadata(&target.root),
+        Ok(meta) if !is_reparse_or_symlink(&meta) && meta.is_dir()
+    ) {
+        return Vec::new();
+    }
+
+    let mut walker = WalkDir::new(&target.root).follow_links(false);
+    if !target.recursive {
+        walker = walker.max_depth(1);
+    }
+
+    let now = SystemTime::now();
+    let mut candidates = Vec::new();
+    let mut iter = walker.into_iter();
+
+    while let Some(entry_result) = iter.next() {
+        let Ok(entry) = entry_result else {
+            continue;
+        };
+
+        if entry.depth() == 0 {
+            continue;
+        }
+
+        let path = entry.path();
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(_) => {
+                if entry.file_type().is_dir() {
+                    iter.skip_current_dir();
+                }
+                continue;
+            }
+        };
+
+        if is_reparse_or_symlink(&meta) {
+            if entry.file_type().is_dir() {
+                iter.skip_current_dir();
+            }
+            continue;
+        }
+
+        if !meta.is_file() {
+            continue;
+        }
+
+        let file_name = entry.file_name().to_string_lossy();
+        if !target.filter.matches(&file_name) {
+            continue;
+        }
+
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+
+        if is_old_enough(modified, now, older_than) {
+            candidates.push(Candidate {
+                path: path.to_path_buf(),
+                size: meta.len(),
+                modified,
+            });
+        }
+    }
+
+    candidates
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -173,7 +272,25 @@ mod tests {
             root,
             filter,
             recursive,
+            default_older_than_days: 0,
         }
+    }
+
+    #[test]
+    fn format_walkdir_error_uses_io_error_without_duplicating_path() {
+        let dir = TempDir::new().expect("tạo tempdir");
+        let missing = dir.path().join("khong_ton_tai_abc");
+        let err = walkdir::WalkDir::new(&missing)
+            .into_iter()
+            .next()
+            .expect("có 1 phần tử")
+            .expect_err("phải trả lỗi NotFound");
+
+        let msg = super::format_walkdir_error(&err);
+        assert!(
+            !msg.contains("khong_ton_tai_abc"),
+            "thông điệp lỗi không nên lặp lại đường dẫn: {msg}"
+        );
     }
 
     #[test]

@@ -45,12 +45,13 @@ cleanup_windows/
 - **Mục tiêu học Rust**: struct, enum, `Result`/`?`, iterator, module.
 
 ### v0.2 — `clean` (bắt đầu xóa — rủi ro cao)
-- [ ] `cleanup clean`: mặc định dry-run, in ra những gì SẼ xóa.
-- [ ] `cleanup clean --yes`: xóa vào Recycle Bin; `--permanent` để xóa vĩnh viễn.
-- [ ] Tùy chọn `--older-than <ngày>` (mặc định 1 ngày cho `%TEMP%`, tránh xóa file app đang dùng).
-- [ ] Kiểm tra allowlist + canonicalize ngay trước khi xóa; bỏ qua reparse point.
-- [ ] File bị khóa / không đủ quyền: bỏ qua, ghi log, báo tổng kết cuối.
-- [ ] Test: junction trỏ ra ngoài allowlist KHÔNG bị xóa xuyên qua; file ngoài allowlist không bị xóa.
+- [x] `cleanup clean`: mặc định dry-run, in ra những gì SẼ xóa.
+- [x] `cleanup clean --yes`: xóa vào Recycle Bin; `--permanent` để xóa vĩnh viễn.
+- [x] Tùy chọn `--older-than <ngày>` (mặc định 1 ngày cho `%TEMP%`, tránh xóa file app đang dùng).
+- [x] Kiểm tra allowlist + canonicalize ngay trước khi xóa; bỏ qua reparse point.
+- [x] File bị khóa / không đủ quyền: bỏ qua, ghi log, báo tổng kết cuối.
+- [x] Test: junction trỏ ra ngoài allowlist KHÔNG bị xóa xuyên qua; file ngoài allowlist không bị xóa.
+- [x] Liên kết tĩnh CRT (`.cargo/config.toml` với `-C target-feature=+crt-static`) để `cleanup.exe` chạy trên máy Windows sạch không có VC++ Redistributable.
 - [ ] Chủ dự án đọc toàn bộ `src/delete.rs` trước khi merge.
 - [ ] Test xóa thật trong Sandbox/VM.
 - **Mục tiêu học Rust**: ownership/borrow với `Path`/`PathBuf`, xử lý lỗi, viết test.

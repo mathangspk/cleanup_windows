@@ -42,6 +42,7 @@ pub struct Target {
     pub root: PathBuf,
     pub filter: Filter,
     pub recursive: bool,
+    pub default_older_than_days: u64,
 }
 
 fn read_env_path(var_name: &str) -> Option<PathBuf> {
@@ -63,6 +64,7 @@ pub fn default_targets() -> Vec<Target> {
                 root: temp_dir,
                 filter: Filter::All,
                 recursive: true,
+                default_older_than_days: 1,
             });
         }
         None => {
@@ -78,6 +80,7 @@ pub fn default_targets() -> Vec<Target> {
                 root: local_app_data.join("CrashDumps"),
                 filter: Filter::All,
                 recursive: true,
+                default_older_than_days: 0,
             });
             targets.push(Target {
                 id: "thumbcache".to_string(),
@@ -91,6 +94,7 @@ pub fn default_targets() -> Vec<Target> {
                     suffix: ".db".to_string(),
                 },
                 recursive: false,
+                default_older_than_days: 0,
             });
         }
         None => {
@@ -101,6 +105,24 @@ pub fn default_targets() -> Vec<Target> {
     }
 
     targets
+}
+
+/// Lọc danh sách mục tiêu theo `--only` nếu có. Trả lỗi rõ ràng nếu `id` không tồn tại.
+pub fn filter_targets(targets: Vec<Target>, only: Option<&str>) -> anyhow::Result<Vec<Target>> {
+    let Some(only_id) = only else {
+        return Ok(targets);
+    };
+
+    let available: Vec<String> = targets.iter().map(|t| t.id.clone()).collect();
+    let matched: Vec<Target> = targets.into_iter().filter(|t| t.id == only_id).collect();
+    if matched.is_empty() {
+        anyhow::bail!(
+            "Không tìm thấy mục '{}'. Các mục hợp lệ: {}",
+            only_id,
+            available.join(", ")
+        );
+    }
+    Ok(matched)
 }
 
 #[cfg(test)]
