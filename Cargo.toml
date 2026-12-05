@@ -1,0 +1,8 @@
+[package]
+name = "cleanup"
+version = "0.1.0"
+edition = "2024"
+description = "A safe Windows cleanup CLI written in Rust"
+license = "MIT"
+
+[dependencies]

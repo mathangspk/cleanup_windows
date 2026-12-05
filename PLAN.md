@@ -32,8 +32,8 @@ cleanup_windows/
 - [ ] Cài `rustup` (toolchain `stable-x86_64-pc-windows-msvc`) + Visual Studio Build Tools (workload C++).
 - [ ] Antigravity: cài extension `rust-analyzer`, `CodeLLDB`; đặt terminal execution ở chế độ cần duyệt (tắt auto/Turbo).
 - [ ] Bật Windows Sandbox (Windows Features) — cần Windows Pro/Enterprise; máy Home thì dùng VM (Hyper-V không có trên Home → VirtualBox/VMware).
-- [ ] `cargo init`, `git init`, push lên `github.com/mathangspk/cleanup_windows`.
-- [ ] CI GitHub Actions (`windows-latest`): `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`.
+- [x] `cargo init`, `git init`, push lên `github.com/mathangspk/cleanup_windows`.
+- [x] CI GitHub Actions (`windows-latest`): `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`.
 
 ### v0.1 — `scan` (chỉ đọc, không có code xóa)
 - [ ] `cleanup scan`: liệt kê từng mục + số file + tổng dung lượng, dòng tổng cuối.
