@@ -6,3 +6,11 @@ description = "A safe Windows cleanup CLI written in Rust"
 license = "MIT"
 
 [dependencies]
+anyhow = "1"
+bytesize = "2"
+clap = { version = "4", features = ["derive"] }
+walkdir = "2"
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"

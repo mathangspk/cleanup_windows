@@ -20,11 +20,12 @@ cleanup_windows/
    ├─ cli.rs       # định nghĩa lệnh (clap derive)
    ├─ targets.rs   # danh sách mục dọn (v0.3: đọc từ TOML)
    ├─ scan.rs      # duyệt thư mục, tính dung lượng — chỉ đọc
+   ├─ report.rs    # định dạng và in báo cáo kết quả quét
    └─ delete.rs    # NƠI DUY NHẤT được xóa file
 ```
 
 ## Crates được phép
-`clap` (derive), `walkdir`, `anyhow`, `serde` + `toml`, `trash`, `bytesize`, `tempfile` (dev-dependency). Thêm crate khác phải hỏi trước.
+`clap` (derive), `walkdir`, `anyhow`, `serde` + `toml`, `trash`, `bytesize`, `tempfile` (dev-dependency), `proptest` (dev-dependency). Thêm crate khác phải hỏi trước.
 
 ## Lộ trình
 
@@ -36,11 +37,11 @@ cleanup_windows/
 - [x] CI GitHub Actions (`windows-latest`): `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`.
 
 ### v0.1 — `scan` (chỉ đọc, không có code xóa)
-- [ ] `cleanup scan`: liệt kê từng mục + số file + tổng dung lượng, dòng tổng cuối.
-- [ ] Mục ban đầu: `%TEMP%`, `%LOCALAPPDATA%\CrashDumps`, thumbnail cache (`%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db`), dung lượng Recycle Bin (chỉ thống kê).
-- [ ] Bỏ qua thư mục không đọc được, không crash.
-- [ ] Không đi theo symlink/junction khi quét.
-- [ ] Test với `tempfile`.
+- [x] `cleanup scan`: liệt kê từng mục + số file + tổng dung lượng, dòng tổng cuối.
+- [x] Mục ban đầu: `%TEMP%`, `%LOCALAPPDATA%\CrashDumps`, thumbnail cache (`%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db`).
+- [x] Bỏ qua thư mục không đọc được, không crash.
+- [x] Không đi theo symlink/junction khi quét.
+- [x] Test với `tempfile` và `proptest`.
 - **Mục tiêu học Rust**: struct, enum, `Result`/`?`, iterator, module.
 
 ### v0.2 — `clean` (bắt đầu xóa — rủi ro cao)
@@ -65,6 +66,7 @@ cleanup_windows/
 - [ ] `C:\Windows\Temp`.
 - [ ] Windows Update cache (`C:\Windows\SoftwareDistribution\Download`): dừng service `wuauserv` trước, khởi động lại sau.
 - [ ] Wrapper gọi `DISM /Online /Cleanup-Image /StartComponentCleanup` (không bao giờ tự xóa trong WinSxS).
+- [ ] Thống kê dung lượng Recycle Bin — cần Win32 API `SHQueryRecycleBinW` (`unsafe`).
 
 ### Sau này (chưa làm)
 - GUI (cân nhắc Tauri với frontend TypeScript).
