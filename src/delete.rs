@@ -350,7 +350,7 @@ mod tests {
             root,
             filter: Filter::All,
             recursive: true,
-            default_older_than_days: 0,
+            min_age_days: 0,
         }
     }
 

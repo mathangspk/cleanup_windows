@@ -53,7 +53,7 @@ fn format_walkdir_error(err: &walkdir::Error) -> String {
 }
 
 /// Kiểm tra metadata có phải symlink hoặc Windows reparse point (bao gồm junction) hay không.
-fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -272,7 +272,7 @@ mod tests {
             root,
             filter,
             recursive,
-            default_older_than_days: 0,
+            min_age_days: 0,
         }
     }
 

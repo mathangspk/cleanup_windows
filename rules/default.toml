@@ -1,0 +1,51 @@
+# Bộ quy tắc dọn dẹp mặc định cho cleanup_windows (v0.3)
+# Có thể xuất ra để tùy chỉnh bằng: cleanup rules --dump-default > rules.toml
+
+version = 1
+
+[[rule]]
+id = "temp"
+name = "Temp"
+path = '%TEMP%'
+recursive = true
+min_age_days = 1
+
+[[rule]]
+id = "crash_dumps"
+name = "Crash Dumps"
+path = '%LOCALAPPDATA%\CrashDumps'
+recursive = true
+min_age_days = 0
+
+[[rule]]
+id = "thumbcache"
+name = "Thumbnail Cache"
+path = '%LOCALAPPDATA%\Microsoft\Windows\Explorer'
+recursive = false
+min_age_days = 0
+file_prefix = "thumbcache_"
+file_suffix = ".db"
+
+[[rule]]
+id = "chrome_cache"
+name = "Google Chrome Cache"
+path = [
+  '%LOCALAPPDATA%\Google\Chrome\User Data\*\Cache\Cache_Data',
+  '%LOCALAPPDATA%\Google\Chrome\User Data\*\Code Cache',
+  '%LOCALAPPDATA%\Google\Chrome\User Data\*\GPUCache',
+]
+recursive = true
+min_age_days = 0
+skip_if_running = ["chrome.exe"]
+
+[[rule]]
+id = "edge_cache"
+name = "Microsoft Edge Cache"
+path = [
+  '%LOCALAPPDATA%\Microsoft\Edge\User Data\*\Cache\Cache_Data',
+  '%LOCALAPPDATA%\Microsoft\Edge\User Data\*\Code Cache',
+  '%LOCALAPPDATA%\Microsoft\Edge\User Data\*\GPUCache',
+]
+recursive = true
+min_age_days = 0
+skip_if_running = ["msedge.exe"]

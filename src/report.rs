@@ -8,13 +8,45 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use bytesize::ByteSize;
 
+use crate::config::{ResolvedRule, RuleStatus, SkippedRoot};
 use crate::delete::{DeleteEvent, DeleteMode, DeleteReport, SkipReason};
-use crate::scan::{Candidate, ScanResult, ScanStatus};
-use crate::targets::Target;
+use crate::scan::Candidate;
+use crate::targets::{Filter, Target};
 
 const DRY_RUN_PREVIEW_LIMIT: usize = 20;
 const MAX_LOG_COLLISION_RETRIES: u32 = 1000;
 
+/// Trạng thái hiển thị của một dòng trong báo cáo `scan`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScanEntryStatus {
+    Ok,
+    NotFound,
+    Skipped(String),
+}
+
+/// Một dòng kết quả quét (đã gộp theo rule nếu rule mở rộng nhiều root).
+#[derive(Debug)]
+pub struct ScanReportEntry {
+    pub id: String,
+    pub name: String,
+    pub path_display: String,
+    pub files: u64,
+    pub bytes: u64,
+    pub status: ScanEntryStatus,
+    pub note: Option<String>,
+    pub errors: Vec<(PathBuf, String)>,
+    pub skipped_roots: Vec<SkippedRoot>,
+}
+
+/// Một rule bị bỏ qua trước khi chạy `clean` (do requires_admin, thiếu env, process đang chạy, hoặc fail-closed).
+#[derive(Debug, Clone)]
+pub struct SkippedRuleNotice {
+    pub id: String,
+    pub name: String,
+    pub reason: String,
+}
+
+/// Một mục tiêu cụ thể (1 root đã mở rộng) trong kế hoạch dry-run.
 pub struct CleanPlanItem<'a> {
     pub target: &'a Target,
     pub exists: bool,
@@ -25,56 +57,65 @@ pub struct CleanPlanItem<'a> {
 /// Kết quả xử lý từng target trong lượt `--yes`.
 pub enum TargetCleanOutcome {
     NotFound,
+    Skipped(String),
     Done(DeleteReport),
     Error(String),
 }
 
 struct ReportRow<'a> {
     name: &'a str,
-    path: String,
+    path: &'a str,
     files: String,
     size: String,
+    note: &'a str,
 }
 
 /// In báo cáo kết quả quét ra stdout dạng bảng.
-pub fn print_report(results: &[(&Target, ScanResult)], verbose: bool) -> Result<()> {
+pub fn print_scan_report(entries: &[ScanReportEntry], verbose: bool) -> Result<()> {
     let mut stdout = io::stdout().lock();
-    write_report(&mut stdout, results, verbose)
+    write_scan_report(&mut stdout, entries, verbose)
 }
 
 /// Ghi báo cáo kết quả quét ra một đầu ra bất kỳ triển khai `std::io::Write`.
-pub fn write_report<W: Write>(
+pub fn write_scan_report<W: Write>(
     writer: &mut W,
-    results: &[(&Target, ScanResult)],
+    entries: &[ScanReportEntry],
     verbose: bool,
 ) -> Result<()> {
-    let rows: Vec<ReportRow<'_>> = results
+    let has_notes = entries.iter().any(|e| e.note.is_some());
+
+    let rows: Vec<ReportRow<'_>> = entries
         .iter()
-        .map(|(target, res)| {
-            let (files, size) = match res.status {
-                ScanStatus::Ok => (res.files.to_string(), ByteSize::b(res.bytes).to_string()),
-                ScanStatus::NotFound => ("-".to_string(), "không tồn tại".to_string()),
+        .map(|entry| {
+            let (files, size) = match &entry.status {
+                ScanEntryStatus::Ok => (
+                    entry.files.to_string(),
+                    ByteSize::b(entry.bytes).to_string(),
+                ),
+                ScanEntryStatus::NotFound => ("-".to_string(), "không tồn tại".to_string()),
+                ScanEntryStatus::Skipped(reason) => ("-".to_string(), format!("bỏ qua: {reason}")),
             };
 
             ReportRow {
-                name: &target.name,
-                path: target.root.display().to_string(),
+                name: &entry.name,
+                path: &entry.path_display,
                 files,
                 size,
+                note: entry.note.as_deref().unwrap_or(""),
             }
         })
         .collect();
 
-    let total_files: u64 = results
+    let total_files: u64 = entries
         .iter()
-        .filter(|(_, res)| res.status == ScanStatus::Ok)
-        .map(|(_, res)| res.files)
+        .filter(|e| matches!(e.status, ScanEntryStatus::Ok))
+        .map(|e| e.files)
         .sum();
 
-    let total_bytes: u64 = results
+    let total_bytes: u64 = entries
         .iter()
-        .filter(|(_, res)| res.status == ScanStatus::Ok)
-        .map(|(_, res)| res.bytes)
+        .filter(|e| matches!(e.status, ScanEntryStatus::Ok))
+        .map(|e| e.bytes)
         .sum();
 
     let total_files_str = total_files.to_string();
@@ -84,6 +125,7 @@ pub fn write_report<W: Write>(
     let header_path = "Đường dẫn";
     let header_files = "Số file";
     let header_size = "Dung lượng";
+    let header_note = "Ghi chú";
     let total_label = "TỔNG";
 
     let name_w = rows
@@ -117,44 +159,96 @@ pub fn write_report<W: Write>(
         .max()
         .unwrap_or(0);
 
-    writeln!(
-        writer,
-        "{:<name_w$} | {:<path_w$} | {:>files_w$} | {:>size_w$}",
-        header_name, header_path, header_files, header_size
-    )?;
+    if has_notes {
+        let note_w = rows
+            .iter()
+            .map(|r| r.note.chars().count())
+            .chain([header_note.chars().count()])
+            .max()
+            .unwrap_or(0);
 
-    let separator = format!(
-        "{}-+-{}-+-{}-+-{}",
-        "-".repeat(name_w),
-        "-".repeat(path_w),
-        "-".repeat(files_w),
-        "-".repeat(size_w),
-    );
-    writeln!(writer, "{separator}")?;
+        writeln!(
+            writer,
+            "{:<name_w$} | {:<path_w$} | {:>files_w$} | {:>size_w$} | {:<note_w$}",
+            header_name, header_path, header_files, header_size, header_note
+        )?;
 
-    for row in &rows {
+        let separator = format!(
+            "{}-+-{}-+-{}-+-{}-+-{}",
+            "-".repeat(name_w),
+            "-".repeat(path_w),
+            "-".repeat(files_w),
+            "-".repeat(size_w),
+            "-".repeat(note_w),
+        );
+        writeln!(writer, "{separator}")?;
+
+        for row in &rows {
+            writeln!(
+                writer,
+                "{:<name_w$} | {:<path_w$} | {:>files_w$} | {:>size_w$} | {:<note_w$}",
+                row.name, row.path, row.files, row.size, row.note
+            )?;
+        }
+
+        writeln!(writer, "{separator}")?;
+        writeln!(
+            writer,
+            "{:<name_w$} | {:<path_w$} | {:>files_w$} | {:>size_w$} | {:<note_w$}",
+            total_label, "", total_files_str, total_size_str, ""
+        )?;
+    } else {
         writeln!(
             writer,
             "{:<name_w$} | {:<path_w$} | {:>files_w$} | {:>size_w$}",
-            row.name, row.path, row.files, row.size
+            header_name, header_path, header_files, header_size
+        )?;
+
+        let separator = format!(
+            "{}-+-{}-+-{}-+-{}",
+            "-".repeat(name_w),
+            "-".repeat(path_w),
+            "-".repeat(files_w),
+            "-".repeat(size_w),
+        );
+        writeln!(writer, "{separator}")?;
+
+        for row in &rows {
+            writeln!(
+                writer,
+                "{:<name_w$} | {:<path_w$} | {:>files_w$} | {:>size_w$}",
+                row.name, row.path, row.files, row.size
+            )?;
+        }
+
+        writeln!(writer, "{separator}")?;
+        writeln!(
+            writer,
+            "{:<name_w$} | {:<path_w$} | {:>files_w$} | {:>size_w$}",
+            total_label, "", total_files_str, total_size_str
         )?;
     }
 
-    writeln!(writer, "{separator}")?;
-    writeln!(
-        writer,
-        "{:<name_w$} | {:<path_w$} | {:>files_w$} | {:>size_w$}",
-        total_label, "", total_files_str, total_size_str
-    )?;
+    let skipped_roots: Vec<(&str, &SkippedRoot)> = entries
+        .iter()
+        .flat_map(|e| e.skipped_roots.iter().map(move |sr| (e.id.as_str(), sr)))
+        .collect();
+    if !skipped_roots.is_empty() {
+        writeln!(writer)?;
+        writeln!(writer, "Root bị bỏ qua ({}):", skipped_roots.len())?;
+        for (rule_id, sr) in skipped_roots {
+            writeln!(writer, "  [{rule_id}] {}: {}", sr.path.display(), sr.reason)?;
+        }
+    }
 
-    let total_errors: usize = results.iter().map(|(_, res)| res.errors.len()).sum();
+    let total_errors: usize = entries.iter().map(|e| e.errors.len()).sum();
     if total_errors > 0 {
         writeln!(writer)?;
         if verbose {
             writeln!(writer, "{total_errors} mục không đọc được:")?;
-            for (target, res) in results {
-                for (path, err) in &res.errors {
-                    writeln!(writer, "  [{}] {}: {}", target.id, path.display(), err)?;
+            for entry in entries {
+                for (path, err) in &entry.errors {
+                    writeln!(writer, "  [{}] {}: {}", entry.id, path.display(), err)?;
                 }
             }
         } else {
@@ -162,6 +256,70 @@ pub fn write_report<W: Write>(
                 writer,
                 "{total_errors} mục không đọc được (dùng --verbose để xem)"
             )?;
+        }
+    }
+
+    Ok(())
+}
+
+/// In danh sách các rule sau khi phân giải cho lệnh `cleanup rules`.
+pub fn print_rules_list(resolved_rules: &[ResolvedRule]) -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    write_rules_list(&mut stdout, resolved_rules)
+}
+
+pub fn write_rules_list<W: Write>(writer: &mut W, resolved_rules: &[ResolvedRule]) -> Result<()> {
+    for item in resolved_rules {
+        let status_text = match &item.status {
+            RuleStatus::Ok => "ok".to_string(),
+            RuleStatus::Skipped(reason) => format!("bỏ qua ({reason})"),
+            RuleStatus::ProcessRunning(procs) => {
+                format!("bỏ qua khi clean (đang chạy: {})", procs.join(", "))
+            }
+            RuleStatus::ProcessCheckFailed(err) => {
+                format!("bỏ qua khi clean (không kiểm tra được tiến trình: {err})")
+            }
+        };
+
+        let filter_desc = match item.rule.filter() {
+            Filter::All => "tất cả file".to_string(),
+            Filter::FileNamePrefixSuffix { prefix, suffix } => {
+                format!("prefix='{prefix}', suffix='{suffix}'")
+            }
+        };
+
+        writeln!(writer)?;
+        writeln!(writer, "[{}] {}", item.rule.id, item.rule.name)?;
+        writeln!(writer, "  Trạng thái : {status_text}")?;
+        writeln!(
+            writer,
+            "  Tùy chọn   : recursive={}, min_age_days={}, lọc={filter_desc}",
+            item.rule.recursive, item.rule.min_age_days
+        )?;
+        if !item.rule.skip_if_running.is_empty() {
+            writeln!(
+                writer,
+                "  Bỏ qua nếu : {} đang chạy",
+                item.rule.skip_if_running.join(", ")
+            )?;
+        }
+
+        if matches!(item.status, RuleStatus::Skipped(_)) {
+            writeln!(writer, "  Đường dẫn  : (chưa mở rộng do rule bị bỏ qua)")?;
+        } else if item.roots.is_empty() {
+            writeln!(writer, "  Đường dẫn  : (không có thư mục tồn tại)")?;
+        } else {
+            writeln!(writer, "  Đường dẫn  :")?;
+            for root in &item.roots {
+                writeln!(writer, "    - {}", root.display())?;
+            }
+        }
+
+        if !item.skipped_roots.is_empty() {
+            writeln!(writer, "  Root bị bỏ qua:")?;
+            for sr in &item.skipped_roots {
+                writeln!(writer, "    - {}: {}", sr.path.display(), sr.reason)?;
+            }
         }
     }
 
@@ -190,16 +348,40 @@ fn skip_reason_log_key(reason: SkipReason) -> &'static str {
 }
 
 /// In kế hoạch dry-run cho từng mục: số file, dung lượng, tối đa 20 ví dụ (`--verbose` in hết).
-pub fn print_dry_run_report(plans: &[CleanPlanItem<'_>], verbose: bool) -> Result<()> {
+pub fn print_dry_run_report(
+    plans: &[CleanPlanItem<'_>],
+    empty_wildcard_rules: &[(String, String)],
+    skipped_rules: &[SkippedRuleNotice],
+    skipped_roots: &[(String, SkippedRoot)],
+    verbose: bool,
+) -> Result<()> {
     let mut stdout = io::stdout().lock();
+    write_dry_run_report(
+        &mut stdout,
+        plans,
+        empty_wildcard_rules,
+        skipped_rules,
+        skipped_roots,
+        verbose,
+    )
+}
+
+pub fn write_dry_run_report<W: Write>(
+    writer: &mut W,
+    plans: &[CleanPlanItem<'_>],
+    empty_wildcard_rules: &[(String, String)],
+    skipped_rules: &[SkippedRuleNotice],
+    skipped_roots: &[(String, SkippedRoot)],
+    verbose: bool,
+) -> Result<()> {
     let mut total_files: usize = 0;
     let mut total_bytes: u64 = 0;
 
-    writeln!(stdout, "[DRY-RUN] Chưa xóa file nào.\n")?;
+    writeln!(writer, "[DRY-RUN] Chưa xóa file nào.\n")?;
     for plan in plans {
         if !plan.exists {
             writeln!(
-                stdout,
+                writer,
                 "{} ({}) — {}: không tồn tại",
                 plan.target.name,
                 plan.target.id,
@@ -214,7 +396,7 @@ pub fn print_dry_run_report(plans: &[CleanPlanItem<'_>], verbose: bool) -> Resul
         total_bytes = total_bytes.saturating_add(bytes);
 
         writeln!(
-            stdout,
+            writer,
             "{} ({}) — {} (>= {} ngày): {} file, {}",
             plan.target.name,
             plan.target.id,
@@ -231,7 +413,7 @@ pub fn print_dry_run_report(plans: &[CleanPlanItem<'_>], verbose: bool) -> Resul
         };
         for cand in &plan.candidates[..limit] {
             writeln!(
-                stdout,
+                writer,
                 "  {} ({})",
                 cand.path.display(),
                 ByteSize::b(cand.size)
@@ -239,30 +421,72 @@ pub fn print_dry_run_report(plans: &[CleanPlanItem<'_>], verbose: bool) -> Resul
         }
         if !verbose && count > DRY_RUN_PREVIEW_LIMIT {
             writeln!(
-                stdout,
+                writer,
                 "  ... và {} file khác (dùng --verbose để xem hết)",
                 count - DRY_RUN_PREVIEW_LIMIT
             )?;
         }
     }
 
+    for (id, name) in empty_wildcard_rules {
+        writeln!(writer, "{name} ({id}) — không tìm thấy thư mục khớp")?;
+    }
+
+    for skipped in skipped_rules {
+        writeln!(
+            writer,
+            "{} ({}) — [BỎ QUA]: {}",
+            skipped.name, skipped.id, skipped.reason
+        )?;
+    }
+
+    if !skipped_roots.is_empty() {
+        writeln!(writer, "\nRoot bị bỏ qua ({}):", skipped_roots.len())?;
+        for (rule_id, sr) in skipped_roots {
+            writeln!(writer, "  [{rule_id}] {}: {}", sr.path.display(), sr.reason)?;
+        }
+    }
+
     writeln!(
-        stdout,
+        writer,
         "\nTỔNG SẼ XÓA: {} file, {}",
         total_files,
         ByteSize::b(total_bytes)
     )?;
-    writeln!(stdout, "Chạy lại với --yes để xóa")?;
+    writeln!(writer, "Chạy lại với --yes để xóa")?;
     Ok(())
 }
 
-/// In tổng kết sau khi xóa thật (`--yes`), gồm cả target bị lỗi và nhóm file bị bỏ qua theo lý do.
+/// In tổng kết sau khi xóa thật (`--yes`), gồm cả rule/root bị bỏ qua, target bị lỗi và nhóm file bị bỏ qua.
 pub fn print_clean_summary(
     results: &[(&Target, TargetCleanOutcome)],
+    empty_wildcard_rules: &[(String, String)],
+    skipped_rules: &[SkippedRuleNotice],
+    skipped_roots: &[(String, SkippedRoot)],
     mode: DeleteMode,
     verbose: bool,
 ) -> Result<()> {
     let mut stdout = io::stdout().lock();
+    write_clean_summary(
+        &mut stdout,
+        results,
+        empty_wildcard_rules,
+        skipped_rules,
+        skipped_roots,
+        mode,
+        verbose,
+    )
+}
+
+pub fn write_clean_summary<W: Write>(
+    writer: &mut W,
+    results: &[(&Target, TargetCleanOutcome)],
+    empty_wildcard_rules: &[(String, String)],
+    skipped_rules: &[SkippedRuleNotice],
+    skipped_roots: &[(String, SkippedRoot)],
+    mode: DeleteMode,
+    verbose: bool,
+) -> Result<()> {
     let mut total_deleted_files: u64 = 0;
     let mut total_deleted_bytes: u64 = 0;
     let mut error_targets: usize = 0;
@@ -272,16 +496,33 @@ pub fn print_clean_summary(
         match outcome {
             TargetCleanOutcome::NotFound => {
                 writeln!(
-                    stdout,
+                    writer,
                     "{} ({}) — {}: không tồn tại",
                     target.name,
                     target.id,
                     target.root.display()
                 )?;
             }
+            TargetCleanOutcome::Skipped(reason) => {
+                writeln!(
+                    writer,
+                    "{} ({}) — {} [BỎ QUA]: {}",
+                    target.name,
+                    target.id,
+                    target.root.display(),
+                    reason
+                )?;
+            }
             TargetCleanOutcome::Error(err) => {
                 error_targets += 1;
-                writeln!(stdout, "{} ({}) — [LỖI]: {}", target.name, target.id, err)?;
+                writeln!(
+                    writer,
+                    "{} ({}) — {} [LỖI]: {}",
+                    target.name,
+                    target.id,
+                    target.root.display(),
+                    err
+                )?;
             }
             TargetCleanOutcome::Done(report) => {
                 total_deleted_files += report.deleted_files;
@@ -291,10 +532,11 @@ pub fn print_clean_summary(
                 }
 
                 writeln!(
-                    stdout,
-                    "{} ({}): đã xóa {} file ({}), bỏ qua {} file",
+                    writer,
+                    "{} ({}) — {}: đã xóa {} file ({}), bỏ qua {} file",
                     target.name,
                     target.id,
+                    target.root.display(),
                     report.deleted_files,
                     ByteSize::b(report.deleted_bytes),
                     report.skipped.len()
@@ -303,7 +545,7 @@ pub fn print_clean_summary(
                 if verbose && !report.skipped.is_empty() {
                     for entry in &report.skipped {
                         writeln!(
-                            stdout,
+                            writer,
                             "  [bỏ qua: {}] {} — {}",
                             skip_reason_label(entry.reason),
                             entry.path.display(),
@@ -315,8 +557,27 @@ pub fn print_clean_summary(
         }
     }
 
+    for (id, name) in empty_wildcard_rules {
+        writeln!(writer, "{name} ({id}) — không tìm thấy thư mục khớp")?;
+    }
+
+    for skipped in skipped_rules {
+        writeln!(
+            writer,
+            "{} ({}) — [BỎ QUA]: {}",
+            skipped.name, skipped.id, skipped.reason
+        )?;
+    }
+
+    if !skipped_roots.is_empty() {
+        writeln!(writer, "\nRoot bị bỏ qua ({}):", skipped_roots.len())?;
+        for (rule_id, sr) in skipped_roots {
+            writeln!(writer, "  [{rule_id}] {}: {}", sr.path.display(), sr.reason)?;
+        }
+    }
+
     writeln!(
-        stdout,
+        writer,
         "\nTỔNG ĐÃ XÓA: {} file, {}",
         total_deleted_files,
         ByteSize::b(total_deleted_bytes)
@@ -324,7 +585,7 @@ pub fn print_clean_summary(
 
     let total_skipped: usize = skipped_by_reason.values().sum();
     if total_skipped > 0 {
-        writeln!(stdout, "BỊ BỎ QUA ({total_skipped} file):")?;
+        writeln!(writer, "BỊ BỎ QUA ({total_skipped} file):")?;
         for reason in [
             SkipReason::LockedOrPermission,
             SkipReason::ReparsePoint,
@@ -333,18 +594,18 @@ pub fn print_clean_summary(
             SkipReason::Other,
         ] {
             if let Some(&count) = skipped_by_reason.get(&reason) {
-                writeln!(stdout, "  - {}: {} file", skip_reason_label(reason), count)?;
+                writeln!(writer, "  - {}: {} file", skip_reason_label(reason), count)?;
             }
         }
     }
 
     if error_targets > 0 {
-        writeln!(stdout, "MỤC BỊ LỖI: {error_targets}")?;
+        writeln!(writer, "MỤC BỊ LỖI: {error_targets}")?;
     }
 
     if mode == DeleteMode::RecycleBin {
         writeln!(
-            stdout,
+            writer,
             "Dung lượng chỉ được giải phóng sau khi dọn Recycle Bin"
         )?;
     }
@@ -424,6 +685,19 @@ impl<W: Write> CleanLogger<W> {
         })
     }
 
+    pub fn log_rule_skipped(&mut self, rule_id: &str, reason: &str) {
+        let _ = writeln!(self.writer, "[RULE:{rule_id}] skipped={reason}");
+    }
+
+    pub fn log_root_skipped(&mut self, rule_id: &str, skipped: &SkippedRoot) {
+        let _ = writeln!(
+            self.writer,
+            "[RULE:{rule_id}] root_skipped={} reason={}",
+            skipped.path.display(),
+            skipped.reason
+        );
+    }
+
     pub fn log_target_start(&mut self, target: &Target) {
         let _ = writeln!(
             self.writer,
@@ -435,6 +709,16 @@ impl<W: Write> CleanLogger<W> {
 
     pub fn log_target_not_found(&mut self, target: &Target) {
         let _ = writeln!(self.writer, "[TARGET:{}] not_found", target.id);
+    }
+
+    pub fn log_target_skipped(&mut self, target: &Target, reason: &str) {
+        let _ = writeln!(
+            self.writer,
+            "[TARGET:{}] root={} skipped={}",
+            target.id,
+            target.root.display(),
+            reason
+        );
     }
 
     pub fn log_target_error(&mut self, target: &Target, err: &str) {
@@ -495,7 +779,6 @@ mod tests {
     fn consecutive_loggers_do_not_overwrite_each_other() {
         let dir = TempDir::new().expect("tạo tempdir log");
 
-        // Hai lần tạo liên tiếp trong cùng thư mục tạm
         let (mut log1, path1) =
             CleanLogger::create_in_dir(dir.path(), DeleteMode::Permanent).expect("tạo log 1");
         log1.log_event(DeleteEvent::Deleted(std::path::Path::new("first.tmp")));

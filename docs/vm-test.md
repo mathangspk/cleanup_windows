@@ -1,4 +1,4 @@
-# Checklist test xóa thật trong Windows Sandbox / VM (v0.2)
+# Checklist test xóa thật trong Windows Sandbox / VM (v0.2 – v0.3)
 
 > **CẢNH BÁO**: Chỉ thực hiện các bước xóa thật (`--yes`, `--permanent`) bên trong **Windows Sandbox hoặc VM**, không chạy trên máy dev chính cho tới khi đã duyệt toàn bộ `src/delete.rs` và vượt qua checklist này.
 
@@ -69,3 +69,56 @@
    - [ ] File `%TEMP%\cleanup_perm.tmp` bị xóa vĩnh viễn và **không** nằm trong Recycle Bin.
    - [ ] Không in dòng nhắc nhở dọn Recycle Bin.
    - [ ] File log mới ghi `mode=Permanent`.
+
+## 5. Test Rules TOML & CLI (v0.3)
+- [ ] Chạy `cleanup rules`:
+  - [ ] In dòng `Đang dùng rules: mặc định (nhúng sẵn)` (nếu chưa có `%APPDATA%\cleanup\rules.toml`).
+  - [ ] Liệt kê đủ 5 rule mặc định: `temp`, `crash_dumps`, `thumbcache`, `chrome_cache`, `edge_cache`, kèm các đường dẫn sau khi mở rộng và trạng thái.
+- [ ] Xuất bộ mặc định giữ nguyên UTF-8 (dùng `cmd /c` vì toán tử `>` của Windows PowerShell 5.1 tạo UTF-16 LE):
+  ```powershell
+  cmd /c "cleanup rules --dump-default > C:\vm_rules.toml"
+  ```
+  - [ ] File `C:\vm_rules.toml` là TOML UTF-8 thuần (không có dòng tiêu đề thừa).
+  - [ ] Chạy `cleanup rules --check C:\vm_rules.toml` báo hợp lệ và exit code = 0.
+- [ ] Thử sửa `C:\vm_rules.toml` thành rule lỗi (ví dụ thêm field lạ hoặc trỏ vào `C:\`):
+  - [ ] `cleanup rules --check C:\vm_rules.toml` báo lỗi kèm `id` của rule và exit code khác 0.
+- [ ] Chạy `cleanup scan --only edge_cache` chỉ quét riêng `edge_cache`; chạy `cleanup scan --only khong_ton_tai` báo lỗi danh sách rule hợp lệ.
+
+## 6. Test cache trình duyệt (v0.3 — ưu tiên Microsoft Edge)
+
+> **Lưu ý về VM**: VM test (Windows 10) có sẵn **Microsoft Edge (`msedge.exe`)** và có thể không cài Chrome, nên ưu tiên chạy đầy đủ kịch bản với Edge trước; Chrome là phần tùy chọn.
+
+### 6.1. Kịch bản chính với Microsoft Edge (`edge_cache`)
+1. Mở **Microsoft Edge**, truy cập vài trang web (và đăng nhập một tài khoản thử nghiệm nếu có) để tạo lịch sử duyệt web, cookies và dữ liệu cache.
+2. **Khi Edge ĐANG MỞ** — xác nhận tiến trình đang chạy:
+   ```powershell
+   tasklist /FI "IMAGENAME eq msedge.exe"
+   ```
+   - [ ] Chạy `cleanup scan --only edge_cache`:
+     - [ ] Vẫn hiển thị số file và dung lượng cache của Edge.
+     - [ ] Có ghi chú `đang chạy (msedge.exe) — clean sẽ bỏ qua`.
+   - [ ] Chạy `cleanup clean --only edge_cache` (dry-run):
+     - [ ] Báo `[BỎ QUA]` cho `edge_cache` với lý do đang chạy `msedge.exe`, `TỔNG SẼ XÓA: 0 file, 0 B`.
+   - [ ] Chạy `cleanup clean --only edge_cache --yes`:
+     - [ ] Bỏ qua hoàn toàn `edge_cache`, không xóa file nào, file log ghi `[RULE:edge_cache] skipped=...`.
+3. **Đóng hoàn toàn Microsoft Edge**:
+   - Đóng mọi cửa sổ Edge (nếu Edge bật Startup Boost / chạy nền dưới khay hệ thống, thoát hẳn Edge trong System Tray hoặc tắt *Continue running background extensions and apps when Microsoft Edge is closed*).
+   - Xác nhận không còn tiến trình `msedge.exe`:
+     ```powershell
+     tasklist /FI "IMAGENAME eq msedge.exe"
+     ```
+4. Chạy dọn cache Edge thật trong VM:
+   ```powershell
+   cleanup clean --only edge_cache --yes
+   ```
+   - [ ] `edge_cache` được xử lý bình thường, xóa các file cache vào Recycle Bin và ghi đầy đủ vào file log.
+   - [ ] Chỉ đụng vào `Cache\Cache_Data`, `Code Cache`, `GPUCache` — **không** đụng tới `Cookies`, `History`, `Login Data`, `Local Storage`, `IndexedDB`.
+5. Mở lại **Microsoft Edge** và kiểm tra:
+   - [ ] Trình duyệt mở lên bình thường, không lỗi hồ sơ (profile).
+   - [ ] Vẫn còn **Lịch sử (History)**, **Bookmarks**, **Local Storage** và trạng thái **đăng nhập (Cookies)**.
+
+### 6.2. Kịch bản tùy chọn với Google Chrome (`chrome_cache`)
+Nếu VM có cài Google Chrome, lặp lại đúng quy trình mục 6.1 với `chrome.exe` và `--only chrome_cache`:
+- [ ] Khi Chrome đang mở: `scan --only chrome_cache` hiển thị dung lượng kèm ghi chú đang chạy; `clean --only chrome_cache --yes` bỏ qua hoàn toàn.
+- [ ] Khi đã đóng hoàn toàn Chrome (`tasklist /FI "IMAGENAME eq chrome.exe"` không còn tiến trình): `clean --only chrome_cache --yes` dọn cache thành công.
+- [ ] Mở lại Chrome: mở bình thường, vẫn còn đăng nhập và lịch sử duyệt web.

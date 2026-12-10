@@ -1,4 +1,3 @@
-use std::env;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,87 +41,7 @@ pub struct Target {
     pub root: PathBuf,
     pub filter: Filter,
     pub recursive: bool,
-    pub default_older_than_days: u64,
-}
-
-fn read_env_path(var_name: &str) -> Option<PathBuf> {
-    env::var_os(var_name)
-        .filter(|val| !val.is_empty())
-        .map(PathBuf::from)
-}
-
-/// Tạo danh sách các mục quét mặc định từ biến môi trường Windows.
-/// Nếu thiếu biến môi trường nào thì cảnh báo ra stderr và bỏ qua mục tương ứng.
-pub fn default_targets() -> Vec<Target> {
-    let mut targets = Vec::new();
-
-    match read_env_path("TEMP") {
-        Some(temp_dir) => {
-            targets.push(Target {
-                id: "temp".to_string(),
-                name: "Temp".to_string(),
-                root: temp_dir,
-                filter: Filter::All,
-                recursive: true,
-                default_older_than_days: 1,
-            });
-        }
-        None => {
-            eprintln!("Cảnh báo: thiếu biến môi trường TEMP, bỏ qua mục 'temp'.");
-        }
-    }
-
-    match read_env_path("LOCALAPPDATA") {
-        Some(local_app_data) => {
-            targets.push(Target {
-                id: "crash_dumps".to_string(),
-                name: "Crash Dumps".to_string(),
-                root: local_app_data.join("CrashDumps"),
-                filter: Filter::All,
-                recursive: true,
-                default_older_than_days: 0,
-            });
-            targets.push(Target {
-                id: "thumbcache".to_string(),
-                name: "Thumbnail Cache".to_string(),
-                root: local_app_data
-                    .join("Microsoft")
-                    .join("Windows")
-                    .join("Explorer"),
-                filter: Filter::FileNamePrefixSuffix {
-                    prefix: "thumbcache_".to_string(),
-                    suffix: ".db".to_string(),
-                },
-                recursive: false,
-                default_older_than_days: 0,
-            });
-        }
-        None => {
-            eprintln!(
-                "Cảnh báo: thiếu biến môi trường LOCALAPPDATA, bỏ qua mục 'crash_dumps' và 'thumbcache'."
-            );
-        }
-    }
-
-    targets
-}
-
-/// Lọc danh sách mục tiêu theo `--only` nếu có. Trả lỗi rõ ràng nếu `id` không tồn tại.
-pub fn filter_targets(targets: Vec<Target>, only: Option<&str>) -> anyhow::Result<Vec<Target>> {
-    let Some(only_id) = only else {
-        return Ok(targets);
-    };
-
-    let available: Vec<String> = targets.iter().map(|t| t.id.clone()).collect();
-    let matched: Vec<Target> = targets.into_iter().filter(|t| t.id == only_id).collect();
-    if matched.is_empty() {
-        anyhow::bail!(
-            "Không tìm thấy mục '{}'. Các mục hợp lệ: {}",
-            only_id,
-            available.join(", ")
-        );
-    }
-    Ok(matched)
+    pub min_age_days: u64,
 }
 
 #[cfg(test)]

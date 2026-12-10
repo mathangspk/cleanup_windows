@@ -57,9 +57,9 @@ cleanup_windows/
 - **Mục tiêu học Rust**: ownership/borrow với `Path`/`PathBuf`, xử lý lỗi, viết test.
 
 ### v0.3 — Rules TOML
-- [ ] Đưa danh sách mục dọn ra file `rules.toml` (đường dẫn, pattern, tuổi file tối thiểu, cần admin hay không).
-- [ ] Thêm cache trình duyệt Chrome/Edge — chỉ dọn khi trình duyệt đã đóng.
-- [ ] `cleanup scan --only <tên>` / `clean --only <tên>`.
+- [x] Đưa danh sách mục dọn ra file `rules.toml` (đường dẫn, pattern, tuổi file tối thiểu, cần admin hay không).
+- [x] Thêm cache trình duyệt Chrome/Edge — chỉ dọn khi trình duyệt đã đóng.
+- [x] `cleanup scan --only <tên>` / `clean --only <tên>`.
 - **Mục tiêu học Rust**: `serde`, trait derive, validate config.
 
 ### v0.4 — Tính năng cần admin

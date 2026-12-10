@@ -1,6 +1,6 @@
 [package]
 name = "cleanup"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 description = "A safe Windows cleanup CLI written in Rust"
 license = "MIT"
@@ -9,6 +9,8 @@ license = "MIT"
 anyhow = "1"
 bytesize = "2"
 clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
 trash = "5"
 walkdir = "2"
 
