@@ -12,6 +12,7 @@ use std::{env, fs, io};
 
 use anyhow::{Context, Result, bail};
 
+use crate::config::{AncestorCheck, check_ancestors_no_reparse};
 use crate::scan::{Candidate, is_old_enough};
 
 #[cfg(windows)]
@@ -170,12 +171,12 @@ fn is_locked_trash(e: &trash::Error) -> SkipReason {
     }
 }
 
-/// Kiểm tra lại toàn bộ điều kiện an toàn ngay trước khi xóa 1 file; trả `(canon_file, size)`.
-fn delete_one(
+/// Kiểm tra lại đường dẫn và metadata ngay trước khi xóa.
+fn validate_candidate(
     cand: &Candidate,
     canon_root: &Path,
     older_than: Duration,
-    mode: DeleteMode,
+    match_size: bool,
 ) -> std::result::Result<(PathBuf, u64), (SkipReason, String)> {
     // 3a. Dùng symlink_metadata (không theo liên kết) để đọc trạng thái thật ngay trước khi xóa.
     let meta = fs::symlink_metadata(&cand.path).map_err(|e| (is_locked_io(&e), e.to_string()))?;
@@ -192,20 +193,32 @@ fn delete_one(
         .filter(|p| is_strictly_within(p, canon_root))
         .ok_or_else(|| (SkipReason::OutsideRoot, "ngoài thư mục gốc".into()))?;
     // 3d. Kiểm tra lại mtime: bỏ qua nếu file vừa bị sửa hoặc mtime bất thường (tương lai/<1970, CE8).
-    if !meta
-        .modified()
-        .is_ok_and(|t| t == cand.modified && is_old_enough(t, SystemTime::now(), older_than))
+    if (match_size && meta.len() != cand.size)
+        || !meta
+            .modified()
+            .is_ok_and(|t| t == cand.modified && is_old_enough(t, SystemTime::now(), older_than))
     {
         return Err((
             SkipReason::ModifiedTooRecent,
             "file đã thay đổi hoặc mtime bất thường".into(),
         ));
     }
-    // 3e. Thực hiện xóa từng file; lỗi khóa/quyền/Recycle Bin đầy trả Err để ghi nhận và đi tiếp.
+    Ok((canon_file, meta.len()))
+}
+
+fn recycle_file(path: &Path) -> std::result::Result<(), (SkipReason, String)> {
+    trash::delete(path).map_err(|e| (is_locked_trash(&e), e.to_string()))
+}
+
+fn delete_one(
+    cand: &Candidate,
+    canon_root: &Path,
+    older_than: Duration,
+    mode: DeleteMode,
+) -> std::result::Result<(PathBuf, u64), (SkipReason, String)> {
+    let (canon_file, len) = validate_candidate(cand, canon_root, older_than, false)?;
     match mode {
-        DeleteMode::RecycleBin => {
-            trash::delete(&canon_file).map_err(|e| (is_locked_trash(&e), e.to_string()))?
-        }
+        DeleteMode::RecycleBin => recycle_file(&canon_file)?,
         DeleteMode::Permanent => {
             fs::remove_file(&canon_file).map_err(|e| (is_locked_io(&e), e.to_string()))?
         }
@@ -213,17 +226,10 @@ fn delete_one(
             return Err((SkipReason::Other, "không xóa ở chế độ dry-run".into()));
         }
     }
-    Ok((canon_file, meta.len()))
+    Ok((canon_file, len))
 }
 
-/// Thực thi xóa an toàn và gọi `on_event` ngay sau mỗi file (phục vụ ghi log tức thời).
-pub fn execute_with_hook<F: FnMut(DeleteEvent<'_>)>(
-    candidates: &[Candidate],
-    target_root: &Path,
-    older_than: Duration,
-    mode: DeleteMode,
-    mut on_event: F,
-) -> Result<DeleteReport> {
+pub(crate) fn checked_root(target_root: &Path) -> Result<PathBuf> {
     // 1. Chuẩn hóa root một lần để mọi so sánh đều trên dạng canonical `\\?\` (CE5, CE6).
     let canon_root = fs::canonicalize(target_root)
         .with_context(|| format!("Không thể chuẩn hóa thư mục gốc: {}", target_root.display()))?;
@@ -237,6 +243,90 @@ pub fn execute_with_hook<F: FnMut(DeleteEvent<'_>)>(
             canon_root.display()
         );
     }
+    Ok(canon_root)
+}
+
+/// Chỉ chuyển các file đã chọn vào Thùng rác. Không dọn các thư mục cha rỗng.
+pub(crate) fn recycle_selected(
+    candidates: &[&Candidate],
+    snapshot_root: &Path,
+    older_than: Duration,
+    on_event: impl FnMut(DeleteEvent<'_>),
+) -> Result<DeleteReport> {
+    recycle_selected_with(
+        candidates,
+        snapshot_root,
+        older_than,
+        on_event,
+        recycle_file,
+    )
+}
+
+fn recycle_selected_with(
+    candidates: &[&Candidate],
+    snapshot_root: &Path,
+    older_than: Duration,
+    mut on_event: impl FnMut(DeleteEvent<'_>),
+    mut recycle: impl FnMut(&Path) -> std::result::Result<(), (SkipReason, String)>,
+) -> Result<DeleteReport> {
+    if check_ancestors_no_reparse(snapshot_root) != AncestorCheck::ExistsDir
+        || checked_root(snapshot_root)? != snapshot_root
+    {
+        bail!("Thư mục gốc đã thay đổi hoặc không còn đọc được");
+    }
+
+    let mut report = DeleteReport::default();
+    for candidate in candidates {
+        let result = selected_metadata(candidate, snapshot_root, older_than)
+            .and_then(|(path, len)| recycle(&path).map(|()| len));
+        match result {
+            Ok(len) => {
+                report.deleted_files += 1;
+                report.deleted_bytes = report.deleted_bytes.saturating_add(len);
+                on_event(DeleteEvent::Deleted(&candidate.path));
+            }
+            Err((reason, detail)) => {
+                let entry = SkippedEntry {
+                    path: candidate.path.clone(),
+                    reason,
+                    detail,
+                };
+                on_event(DeleteEvent::Skipped(&entry));
+                report.skipped.push(entry);
+            }
+        }
+    }
+    Ok(report)
+}
+
+fn selected_metadata(
+    candidate: &Candidate,
+    root: &Path,
+    older_than: Duration,
+) -> std::result::Result<(PathBuf, u64), (SkipReason, String)> {
+    if !is_strictly_within(&candidate.path, root) {
+        return Err((SkipReason::OutsideRoot, "ngoài thư mục gốc".into()));
+    }
+    let parent = candidate.path.parent().unwrap_or(root);
+    match check_ancestors_no_reparse(parent) {
+        AncestorCheck::ExistsDir => validate_candidate(candidate, root, older_than, true),
+        AncestorCheck::ReparsePoint { component } => Err((
+            SkipReason::ReparsePoint,
+            format!("thư mục cha là reparse point: {}", component.display()),
+        )),
+        _ => Err((SkipReason::Other, "không xác minh được thư mục cha".into())),
+    }
+}
+
+/// Thực thi xóa an toàn và gọi `on_event` ngay sau mỗi file (phục vụ ghi log tức thời).
+pub fn execute_with_hook<F: FnMut(DeleteEvent<'_>)>(
+    candidates: &[Candidate],
+    target_root: &Path,
+    older_than: Duration,
+    mode: DeleteMode,
+    mut on_event: F,
+) -> Result<DeleteReport> {
+    let canon_root = checked_root(target_root)?;
     // 2. DryRun tuyệt đối không sửa/xóa bất kỳ file hay thư mục nào (I6).
     if mode == DeleteMode::DryRun {
         return Ok(DeleteReport::default());
@@ -342,6 +432,80 @@ mod tests {
     };
     use crate::scan::{Candidate, collect_candidates};
     use crate::targets::{Filter, Target};
+
+    #[test]
+    fn selected_recycle_checks_size_and_leaves_unselected_files_and_parent_out_of_operation() {
+        let directory = TempDir::new().unwrap();
+        let root = super::checked_root(directory.path()).unwrap();
+        let parent = root.join("within");
+        fs::create_dir(&parent).unwrap();
+        let selected = parent.join("selected.dat");
+        let unchanged = parent.join("leave.dat");
+        let resized = parent.join("changed.dat");
+        for path in [&selected, &unchanged, &resized] {
+            fs::write(path, b"data").unwrap();
+        }
+        let candidate = |path: &Path| Candidate {
+            path: path.to_path_buf(),
+            size: 4,
+            modified: fs::symlink_metadata(path).unwrap().modified().unwrap(),
+        };
+        let mut resized_candidate = candidate(&resized);
+        resized_candidate.size = 2;
+        let selected_candidate = candidate(&selected);
+        let mut received = Vec::new();
+        let report = super::recycle_selected_with(
+            &[&selected_candidate, &resized_candidate],
+            &root,
+            Duration::ZERO,
+            |_| {},
+            |path| {
+                received.push(path.to_path_buf());
+                fs::remove_file(path).unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(received, vec![selected]);
+        assert_eq!(report.deleted_files, 1);
+        assert_eq!(report.skipped[0].path, resized);
+        assert!(unchanged.exists() && resized.exists());
+        assert!(parent.is_dir());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn selected_recycle_refuses_junction_even_if_it_points_inside_the_root() {
+        let directory = TempDir::new().unwrap();
+        let root = super::checked_root(directory.path()).unwrap();
+        let original = root.join("inside");
+        fs::create_dir(&original).unwrap();
+        let fixture = original.join("sample.dat");
+        fs::write(&fixture, b"keep").unwrap();
+        let link = root.join("link");
+        let output = Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(crate::large_files::format_display_path(&link))
+            .arg(crate::large_files::format_display_path(&original))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let candidate = Candidate {
+            path: link.join("sample.dat"),
+            size: 4,
+            modified: fs::symlink_metadata(&fixture).unwrap().modified().unwrap(),
+        };
+        let report = super::recycle_selected_with(
+            &[&candidate],
+            &root,
+            Duration::ZERO,
+            |_| {},
+            |_| panic!("không được chuyển file qua junction"),
+        )
+        .unwrap();
+        assert_eq!(report.skipped[0].reason, SkipReason::ReparsePoint);
+        assert_eq!(fs::read(&fixture).unwrap(), b"keep");
+    }
 
     fn make_target(root: PathBuf) -> Target {
         Target {

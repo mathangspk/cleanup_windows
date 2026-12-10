@@ -10,6 +10,7 @@ use bytesize::ByteSize;
 
 use crate::config::{ResolvedRule, RuleStatus, SkippedRoot};
 use crate::delete::{DeleteEvent, DeleteMode, DeleteReport, SkipReason};
+use crate::large_files::{LargeFileCategory, LargeFilesReport};
 use crate::scan::Candidate;
 use crate::targets::{Filter, Target};
 
@@ -613,6 +614,171 @@ pub fn write_clean_summary<W: Write>(
     Ok(())
 }
 
+/// In báo cáo kiểm kê file lớn ra stdout (chỉ đọc, không cộng tổng byte thu hồi).
+pub fn print_large_files_report(report: &LargeFilesReport, verbose: bool) -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    write_large_files_report(&mut stdout, report, verbose)
+}
+
+/// Ghi báo cáo kiểm kê file lớn ra một đầu ra triển khai `std::io::Write`.
+pub fn write_large_files_report<W: Write>(
+    writer: &mut W,
+    report: &LargeFilesReport,
+    verbose: bool,
+) -> Result<()> {
+    let min_size_label = ByteSize::b(report.min_size_bytes).display().iec();
+    writeln!(
+        writer,
+        "Kiểm kê file lớn (chỉ đọc) — ổ hệ thống: {}:\\ | gốc: {} | ngưỡng: >= {} (logic) | tối đa: {} file/nhóm",
+        report.system_drive,
+        report.root.display(),
+        min_size_label,
+        report.top_per_group
+    )?;
+    writeln!(
+        writer,
+        "Lưu ý: Chỉ đo kích thước logic (logical size), không đo dung lượng chiếm đĩa thực tế (nén NTFS, file sparse, hard link) và không tính tổng dung lượng chắc chắn thu hồi."
+    )?;
+    writeln!(
+        writer,
+        "Giới hạn: Không kiểm tra handle tiến trình (thiếu dữ liệu handle không có nghĩa là file đang rảnh hoặc an toàn để xóa); bỏ qua reparse/junction/symlink, cloud placeholder, OneDrive, $Recycle.Bin và System Volume Information."
+    )?;
+
+    let mut total_matched_all: u64 = 0;
+
+    for (idx, category) in LargeFileCategory::ALL.iter().enumerate() {
+        let bucket = &report.buckets[category.index()];
+        total_matched_all += bucket.total_matched;
+
+        writeln!(writer)?;
+        if bucket.total_matched == 0 {
+            writeln!(
+                writer,
+                "[{}] {} (0 file >= {})",
+                idx + 1,
+                category.title(),
+                min_size_label
+            )?;
+            writeln!(writer, "  (không có file đạt ngưỡng)")?;
+            continue;
+        }
+
+        writeln!(
+            writer,
+            "[{}] {} (tổng {} file >= {}, hiển thị {})",
+            idx + 1,
+            category.title(),
+            bucket.total_matched,
+            min_size_label,
+            bucket.items.len()
+        )?;
+
+        let size_labels: Vec<String> = bucket
+            .items
+            .iter()
+            .map(|item| {
+                format!(
+                    "{} (logic)",
+                    ByteSize::b(item.logical_bytes).display().iec()
+                )
+            })
+            .collect();
+        let size_w = size_labels
+            .iter()
+            .map(|s| s.chars().count())
+            .max()
+            .unwrap_or(0);
+
+        for (item, size_label) in bucket.items.iter().zip(size_labels.iter()) {
+            writeln!(
+                writer,
+                "  {:>size_w$} | {} | {}",
+                size_label,
+                item.path.display(),
+                item.reason
+            )?;
+        }
+
+        if bucket.total_matched > bucket.items.len() as u64 {
+            writeln!(
+                writer,
+                "  ... còn {} file khác trong nhóm này (dùng --top để tăng số dòng hiển thị)",
+                bucket.total_matched - bucket.items.len() as u64
+            )?;
+        }
+    }
+
+    let stats = &report.stats;
+    writeln!(writer)?;
+    writeln!(
+        writer,
+        "Tổng số file đạt ngưỡng (4 nhóm): {} file | đã duyệt: {} mục",
+        total_matched_all, stats.scanned_entries
+    )?;
+
+    let mut skip_parts = Vec::new();
+    if stats.access_denied_count > 0 {
+        skip_parts.push(format!(
+            "{} không đủ quyền truy cập (không cần quyền admin)",
+            stats.access_denied_count
+        ));
+    }
+    if stats.skipped_reparse_count > 0 {
+        skip_parts.push(format!(
+            "{} reparse/junction/symlink",
+            stats.skipped_reparse_count
+        ));
+    }
+    if stats.skipped_placeholder_count > 0 {
+        skip_parts.push(format!(
+            "{} cloud placeholder (offline/recall)",
+            stats.skipped_placeholder_count
+        ));
+    }
+    if stats.skipped_onedrive_count > 0 {
+        skip_parts.push(format!("{} thư mục OneDrive", stats.skipped_onedrive_count));
+    }
+    if stats.skipped_recycle_bin_count > 0 {
+        skip_parts.push(format!("{} $Recycle.Bin", stats.skipped_recycle_bin_count));
+    }
+    if stats.skipped_sys_vol_info_count > 0 {
+        skip_parts.push(format!(
+            "{} System Volume Information",
+            stats.skipped_sys_vol_info_count
+        ));
+    }
+    if stats.other_error_count > 0 {
+        skip_parts.push(format!("{} lỗi đọc khác", stats.other_error_count));
+    }
+
+    if !skip_parts.is_empty() {
+        if verbose {
+            writeln!(writer, "Đã bỏ qua: {}", skip_parts.join(", "))?;
+            if !report.skipped_details.is_empty() {
+                writeln!(writer, "Chi tiết đường dẫn bị bỏ qua:")?;
+                for (path, reason) in &report.skipped_details {
+                    writeln!(writer, "  {} — {}", path.display(), reason)?;
+                }
+            }
+            if stats.skipped_details_truncated > 0 {
+                writeln!(
+                    writer,
+                    "  ... và {} mục bỏ qua khác đã được rút gọn",
+                    stats.skipped_details_truncated
+                )?;
+            }
+        } else {
+            writeln!(
+                writer,
+                "Đã bỏ qua: {} (dùng --verbose để xem chi tiết)",
+                skip_parts.join(", ")
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
 /// Ghi log từng dòng `DELETED`/`SKIPPED` ngay khi xử lý từng file để Ctrl+C giữa chừng vẫn giữ log.
 /// Đây là nơi GHI file duy nhất ngoài `delete.rs`, và chỉ được ghi trong `%LOCALAPPDATA%\cleanup\logs\`.
 pub struct CleanLogger<W: Write> {
@@ -848,5 +1014,69 @@ mod tests {
         logger.log_event(DeleteEvent::Skipped(&entry));
         let text = String::from_utf8(logger.into_inner().expect("inner")).expect("utf8");
         assert!(text.contains("SKIPPED\toutside_root\t"));
+    }
+
+    #[test]
+    fn large_files_report_shows_logical_size_limits_and_no_reclaimable_total() {
+        use crate::large_files::{
+            CategoryBucket, LargeFileCategory, LargeFileEntry, LargeFilesReport, LargeFilesStats,
+        };
+
+        let mut buckets: [CategoryBucket; 4] = Default::default();
+        buckets[LargeFileCategory::ManualReview.index()].push(
+            LargeFileEntry {
+                path: PathBuf::from(r"C:\Users\alice\Downloads\video_a.mp4"),
+                logical_bytes: 600 * 1024 * 1024,
+                category: LargeFileCategory::ManualReview,
+                reason: "Tệp video/media ngoài vùng hệ thống/ứng dụng — cần tự kiểm tra",
+            },
+            10,
+        );
+        buckets[LargeFileCategory::ManualReview.index()].push(
+            LargeFileEntry {
+                path: PathBuf::from(r"C:\Users\alice\Downloads\video_hardlink.mp4"),
+                logical_bytes: 600 * 1024 * 1024,
+                category: LargeFileCategory::ManualReview,
+                reason: "Tệp video/media ngoài vùng hệ thống/ứng dụng — cần tự kiểm tra",
+            },
+            10,
+        );
+
+        let report = LargeFilesReport {
+            system_drive: 'C',
+            root: PathBuf::from(r"C:\"),
+            min_size_bytes: 512 * 1024 * 1024,
+            top_per_group: 10,
+            buckets,
+            stats: LargeFilesStats {
+                scanned_entries: 100,
+                access_denied_count: 3,
+                skipped_onedrive_count: 1,
+                skipped_recycle_bin_count: 1,
+                skipped_sys_vol_info_count: 1,
+                ..Default::default()
+            },
+            skipped_details: vec![(
+                PathBuf::from(r"C:\System Volume Information"),
+                "System Volume Information (vùng khôi phục hệ thống)".to_string(),
+            )],
+        };
+
+        let mut out = Vec::new();
+        super::write_large_files_report(&mut out, &report, true).expect("ghi báo cáo");
+        let text = String::from_utf8(out).expect("utf8");
+
+        assert!(text.contains("kích thước logic"));
+        assert!(text.contains("(logic)"));
+        assert!(text.contains("thiếu dữ liệu handle không có nghĩa là file đang rảnh"));
+        assert!(text.contains("tổng 2 file >= 512.0 MiB, hiển thị 2"));
+        assert!(text.contains("3 không đủ quyền truy cập"));
+        assert!(text.contains("1 thư mục OneDrive"));
+        assert!(text.contains("1 $Recycle.Bin"));
+        assert!(text.contains("1 System Volume Information"));
+        assert!(
+            !text.contains("1.2 GiB") && !text.contains("1.17 GiB"),
+            "tuyệt đối không cộng gộp hard link thành tổng byte thu hồi: {text}"
+        );
     }
 }

@@ -5,7 +5,7 @@ CLI dọn dẹp Windows viết bằng Rust. Phát triển bằng Antigravity. Ru
 ## Nguyên tắc
 1. **Đọc trước, xóa sau**: phần quét/báo cáo phải chạy ổn rồi mới làm phần xóa.
 2. **Phần nguy hiểm nhỏ và tập trung**: mọi thao tác xóa chỉ nằm trong `src/delete.rs` (~100 dòng). Đây là file chủ dự án bắt buộc đọc từng dòng.
-3. **An toàn mặc định**: dry-run mặc định, `--yes` mới xóa, mặc định vào Recycle Bin, không đi theo symlink/junction, chỉ xóa trong allowlist.
+3. **An toàn mặc định**: dry-run mặc định. `--yes` xác nhận dọn hàng loạt. `--interactive` yêu cầu chọn và xác nhận từng lượt. Mặc định chuyển vào Thùng rác, chỉ dọn trong allowlist và bỏ qua symlink/junction.
 4. **Test xóa thật chỉ trong Windows Sandbox / VM**, không chạy trên máy dev.
 
 ## Cấu trúc dự kiến
@@ -60,6 +60,8 @@ cleanup_windows/
 - [x] Đưa danh sách mục dọn ra file `rules.toml` (đường dẫn, pattern, tuổi file tối thiểu, cần admin hay không).
 - [x] Thêm cache trình duyệt Chrome/Edge — chỉ dọn khi trình duyệt đã đóng.
 - [x] `cleanup scan --only <tên>` / `clean --only <tên>`.
+- [x] [`cleanup clean --interactive`](docs/interactive.md) chọn file từ các rule mặc định, chuyển vào Thùng rác và cập nhật dung lượng ổ hệ thống.
+- [x] [`cleanup disk-usage`](docs/disk-usage.md) xem dung lượng đã cấp phát theo thư mục trên ổ hệ thống.
 - **Mục tiêu học Rust**: `serde`, trait derive, validate config.
 
 ### v0.4 — Tính năng cần admin

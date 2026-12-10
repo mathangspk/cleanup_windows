@@ -7,12 +7,12 @@
 
 ## An toàn — BẮT BUỘC
 - Mọi thao tác xóa file/thư mục CHỈ được nằm trong `src/delete.rs`. Không file nào khác được gọi `remove_file`, `remove_dir`, `remove_dir_all`, `trash::delete` hay tương đương.
-- Mặc định là dry-run. Chỉ xóa thật khi người dùng truyền `--yes`.
+- Mặc định là dry-run. Chế độ hàng loạt cần `--yes` để xóa thật. Với `clean --interactive`, người dùng chọn từng file, xem đường dẫn và gõ `yes` trên desktop Windows để chuyển các file đó vào Thùng rác.
 - Mặc định xóa vào Recycle Bin (crate `trash`). Xóa vĩnh viễn chỉ khi có cờ riêng `--permanent`.
 - Không đi theo symlink / junction / reparse point. Kiểm tra bằng `symlink_metadata`, không dùng `metadata`.
 - Chỉ xóa bên trong các thư mục thuộc allowlist. Đường dẫn phải được chuẩn hóa (canonicalize) và kiểm tra nằm trong allowlist ngay trước khi xóa.
 - Bỏ qua (không báo lỗi dừng chương trình) file đang bị khóa hoặc không đủ quyền; ghi lại vào log.
-- KHÔNG BAO GIỜ tự chạy chương trình ở chế độ xóa thật (`clean --yes`) trên máy này. Được phép chạy: `cargo build`, `cargo test`, `cargo clippy`, `cargo fmt`, `cargo run -- scan`, `cargo run -- clean` (dry-run).
+- KHÔNG BAO GIỜ tự chạy chương trình ở chế độ xóa thật trên máy này, kể cả xác nhận trong menu. Được phép chạy `cargo build`, `cargo test`, `cargo clippy`, `cargo fmt`, `cargo run -- scan` và `cargo run -- clean` (dry-run).
 - Không chạy các lệnh xóa của shell: `rm`, `del`, `rmdir`, `rd`, `Remove-Item`, `format`, `diskpart`.
 - Không bao giờ: dọn registry, tự xóa trong `C:\Windows\WinSxS`, xóa Prefetch.
 

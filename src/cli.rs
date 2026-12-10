@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
+use crate::large_files::{DEFAULT_MIN_SIZE_ARG, DEFAULT_TOP_PER_GROUP, parse_size_bytes};
+
 #[derive(Parser, Debug)]
 #[command(
     name = "cleanup",
@@ -10,7 +12,7 @@ use clap::{Parser, Subcommand};
     arg_required_else_help = true
 )]
 pub struct Cli {
-    /// Đường dẫn file rules TOML tùy chỉnh (dùng được cho mọi lệnh)
+    /// File rules TOML tùy chỉnh cho scan, clean hàng loạt hoặc rules
     #[arg(long, global = true, value_name = "FILE")]
     pub rules: Option<PathBuf>,
 
@@ -31,11 +33,19 @@ pub enum Command {
         verbose: bool,
     },
 
-    /// Dọn các mục tạm (mặc định là dry-run, cần --yes để xóa thật)
+    /// Dọn các mục tạm (dry-run mặc định, dùng --yes hoặc --interactive để dọn)
     Clean {
         /// Thực sự xóa file (mặc định chuyển vào Recycle Bin)
         #[arg(long)]
         yes: bool,
+
+        /// Chọn từng file trong menu và xác nhận chuyển vào Thùng rác
+        #[arg(long, conflicts_with_all = ["yes", "permanent", "older_than", "rules", "verbose"])]
+        interactive: bool,
+
+        /// Số dòng mỗi trang của menu (mặc định 20)
+        #[arg(long, value_name = "N", requires = "interactive", value_parser = parse_positive_count)]
+        page_size: Option<usize>,
 
         /// Xóa vĩnh viễn thay vì chuyển vào Recycle Bin (bắt buộc đi kèm --yes)
         #[arg(long, requires = "yes")]
@@ -64,6 +74,61 @@ pub enum Command {
         #[arg(long, conflicts_with = "check")]
         dump_default: bool,
     },
+
+    /// Kiểm kê file lớn trên ổ hệ thống theo nhóm phân loại (chỉ đọc, không xóa)
+    LargeFiles {
+        /// Thư mục tuyệt đối trên ổ hệ thống cần quét (mặc định: gốc %SystemDrive%, vd C:\)
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+
+        /// Ngưỡng kích thước logic tối thiểu (vd: 512MiB, 1GiB, 500MB)
+        #[arg(
+            long,
+            value_name = "SIZE",
+            default_value = DEFAULT_MIN_SIZE_ARG,
+            value_parser = parse_min_size_arg
+        )]
+        min_size: u64,
+
+        /// Số file lớn nhất hiển thị cho mỗi nhóm
+        #[arg(
+            long,
+            value_name = "N",
+            default_value_t = DEFAULT_TOP_PER_GROUP,
+            value_parser = parse_positive_count
+        )]
+        top: usize,
+
+        /// In chi tiết các đường dẫn bị bỏ qua (không đủ quyền, reparse, OneDrive...)
+        #[arg(short, long)]
+        verbose: bool,
+    },
+
+    /// Xem dung lượng trên ổ theo từng thư mục (chỉ đọc)
+    DiskUsage {
+        /// Thư mục tuyệt đối trên ổ hệ thống (mặc định: gốc %SystemDrive%)
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+
+        /// Số dòng lớn nhất hiển thị trong bảng
+        #[arg(long, value_name = "N", default_value_t = 15, value_parser = parse_positive_count)]
+        top: usize,
+    },
+}
+
+fn parse_min_size_arg(raw: &str) -> Result<u64, String> {
+    parse_size_bytes(raw).map_err(|e| e.to_string())
+}
+
+fn parse_positive_count(raw: &str) -> Result<usize, String> {
+    let n: usize = raw
+        .trim()
+        .parse()
+        .map_err(|_| format!("Giá trị '{raw}' không hợp lệ (cần số nguyên dương)"))?;
+    if n == 0 {
+        return Err("Giá trị phải lớn hơn 0".to_string());
+    }
+    Ok(n)
 }
 
 #[cfg(test)]
@@ -157,5 +222,59 @@ mod tests {
                 ..
             } if id == "temp"
         ));
+    }
+
+    #[test]
+    fn cli_large_files_defaults_options_and_rejects_delete_flags() {
+        let def = Cli::try_parse_from(["cleanup", "large-files"])
+            .expect("cleanup large-files mặc định hợp lệ");
+        assert!(matches!(
+            def.command,
+            Command::LargeFiles {
+                path: None,
+                min_size: 536_870_912,
+                top: 10,
+                verbose: false
+            }
+        ));
+
+        let custom = Cli::try_parse_from([
+            "cleanup",
+            "large-files",
+            "--path",
+            r"C:\Users",
+            "--min-size",
+            "1GiB",
+            "--top",
+            "25",
+            "--verbose",
+        ])
+        .expect("large-files với tùy chọn đầy đủ hợp lệ");
+        assert!(matches!(
+            custom.command,
+            Command::LargeFiles {
+                path: Some(ref p),
+                min_size: 1_073_741_824,
+                top: 25,
+                verbose: true
+            } if p == &PathBuf::from(r"C:\Users")
+        ));
+
+        assert!(
+            Cli::try_parse_from(["cleanup", "large-files", "--yes"]).is_err(),
+            "large-files tuyệt đối không có cờ --yes"
+        );
+        assert!(
+            Cli::try_parse_from(["cleanup", "large-files", "--permanent"]).is_err(),
+            "large-files tuyệt đối không có cờ --permanent"
+        );
+        assert!(
+            Cli::try_parse_from(["cleanup", "large-files", "--min-size", "0"]).is_err(),
+            "--min-size 0 phải bị từ chối"
+        );
+        assert!(
+            Cli::try_parse_from(["cleanup", "large-files", "--top", "0"]).is_err(),
+            "--top 0 phải bị từ chối"
+        );
     }
 }

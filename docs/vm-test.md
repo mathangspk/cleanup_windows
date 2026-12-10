@@ -1,6 +1,14 @@
 # Checklist test xóa thật trong Windows Sandbox / VM (v0.2 – v0.3)
 
-> **CẢNH BÁO**: Chỉ thực hiện các bước xóa thật (`--yes`, `--permanent`) bên trong **Windows Sandbox hoặc VM**, không chạy trên máy dev chính cho tới khi đã duyệt toàn bộ `src/delete.rs` và vượt qua checklist này.
+Chỉ thử chuyển file vào Thùng rác hoặc xóa file theo checklist này trong Windows Sandbox hoặc VM.
+
+## Dọn tương tác
+
+1. Trên VM, chuẩn bị hai file tạm cũ để chọn, một file tạm cũ để giữ, một file mới, và một junction trỏ đến thư mục khác bên trong VM.
+2. Mở Command Prompt trên desktop của VM và chạy `cleanup.exe clean --interactive --only temp`. Kiểm tra bảng chỉ liệt kê ba file đủ tuổi.
+3. Nhập số của hai file cần dọn, xem đường dẫn, rồi nhấn Enter ở ô xác nhận. Kiểm tra toàn bộ file vẫn còn.
+4. Chọn lại hai file và gõ `yes`. Kiểm tra hai file có mặt trong Thùng rác. Kiểm tra file giữ lại, file mới, thư mục cha và file đích của junction còn nguyên.
+5. Kiểm tra menu cập nhật danh sách, dung lượng ổ trống trước và sau, và log ghi đúng hai file. Chạy lại lệnh với stdin chuyển hướng để kiểm tra chương trình từ chối.
 
 ## 0. Chuẩn bị trong VM
 - Copy binary `cleanup.exe` (hoặc repo đã build) vào VM.

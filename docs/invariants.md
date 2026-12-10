@@ -26,6 +26,9 @@ Cách kiểm chứng:
 | I12 | Tập service đang chạy sau `clean` = tập trước `clean` (khi chương trình kết thúc bình thường hoặc panic) | v0.4 | proptest trên state machine với ServiceControl giả |
 | I13 | Tham số DISM ∈ {AnalyzeComponentStore, StartComponentCleanup}; không bao giờ `/ResetBase` | v0.4 | unit test + Kani |
 | I14 | `unsafe` chỉ có trong `src/win32.rs` | v0.4 | structural (`#![deny(unsafe_code)]`) |
+| I15 | `large-files` tuyệt đối chỉ đọc, chỉ quét trên ổ hệ thống (`%SystemDrive%`), không gọi `src/delete.rs`, không đi qua reparse/offline/recall/OneDrive/`$Recycle.Bin`/`System Volume Information` (kiểm tra trước khi gọi `read_dir`), và không cộng hard link thành tổng byte chắc chắn thu hồi | v0.3+ | `large_files::tests::*`, `report::tests::large_files_report_shows_logical_size_limits_and_no_reclaimable_total`, `cli_large_files_*` + proptest |
+| I16 | Menu tương tác chỉ dọn các file đã chọn từ bộ rule mặc định trên ổ hệ thống, sau khi hiển thị đường dẫn đầy đủ và nhận `yes` trên desktop có terminal. Lượt dọn kiểm tra lại tuổi, mtime, kích thước, reparse point, tiến trình và cấu hình Thùng rác. Thư mục cha được giữ lại. | v0.3+ | `interactive::tests::*`, `delete::tests::selected_recycle_*`, `cli_interactive_rejects_redirected_input_and_conflicting_options` và [checklist VM](vm-test.md) |
+| I17 | `disk-usage` chỉ đọc metadata trên ổ hệ thống NTFS, bỏ qua liên kết và thư mục cần tải từ cloud, tính dung lượng theo ID file để tránh cộng trùng hard link. | v0.3+ | `cli_disk_usage_*` |
 
 ## Phản ví dụ đã tìm ra
 

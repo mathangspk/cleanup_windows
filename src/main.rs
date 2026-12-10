@@ -1,6 +1,9 @@
 mod cli;
 mod config;
 mod delete;
+mod disk_usage;
+mod interactive;
+mod large_files;
 mod process;
 mod report;
 mod scan;
@@ -17,6 +20,7 @@ use clap::Parser;
 use cli::{Cli, Command};
 use config::{AncestorCheck, ResolvedRule, Rule, RuleStatus, SkippedRoot};
 use delete::DeleteMode;
+use large_files::LargeFilesOptions;
 use process::ProcessQueryError;
 use report::{
     CleanLogger, CleanPlanItem, ScanEntryStatus, ScanReportEntry, SkippedRuleNotice,
@@ -417,11 +421,16 @@ fn main() -> Result<()> {
         }
         Command::Clean {
             yes,
+            interactive,
+            page_size,
             permanent,
             older_than,
             only,
             verbose,
         } => {
+            if interactive {
+                return interactive::run(only.as_deref(), page_size.unwrap_or(20));
+            }
             let (cfg, source) = config::load_rules(cli.rules.as_deref())?;
             println!("Đang dùng rules: {source}");
             let selected = config::filter_rules_by_id(cfg.rule, only.as_deref())?;
@@ -481,6 +490,31 @@ fn main() -> Result<()> {
                     bail!("Hoàn tất với {error_count} mục bị lỗi");
                 }
             }
+        }
+        Command::LargeFiles {
+            path,
+            min_size,
+            top,
+            verbose,
+        } => {
+            if cli.rules.is_some() {
+                bail!(
+                    "Lệnh `large-files` chỉ kiểm kê file lớn độc lập và không sử dụng tham số `--rules`"
+                );
+            }
+            let report = large_files::scan_large_files(&LargeFilesOptions {
+                path,
+                min_size_bytes: min_size,
+                top_per_group: top,
+                collect_skipped_details: verbose,
+            })?;
+            report::print_large_files_report(&report, verbose)?;
+        }
+        Command::DiskUsage { path, top } => {
+            if cli.rules.is_some() {
+                bail!("Lệnh `disk-usage` không sử dụng tham số `--rules`");
+            }
+            disk_usage::run(path.as_deref(), top)?;
         }
     }
 
